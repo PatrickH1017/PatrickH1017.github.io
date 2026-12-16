@@ -368,15 +368,12 @@ h3 { font-size: 1.2rem; font-weight: 700; }
 /* Grids */
 .grid { display: grid; gap: 1.25rem; }
 .projects { grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); }
-.services { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-@media (max-width: 640px) { .services { grid-template-columns: 1fr; } }
 
-.project, .service { display: flex; flex-direction: column; }
+.project { display: flex; flex-direction: column; }
 .project h3 { margin-bottom: .75rem; font-size: 1.3rem; }
 .project h3 .muted { font-weight: 500; font-size: 1rem; }
 .project > p { color: var(--muted); }
-.service h3 { margin-bottom: .5rem; }
-.service p { margin: 0; color: var(--muted); font-size: 1rem; }
+.project > .note { margin: .75rem 0 0; font-size: .85rem; }
 
 .tags { margin: auto 0 1.1rem; padding-top: .25rem; }
 .tags li {
