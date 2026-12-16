@@ -1,0 +1,832 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UTDSports · Live football stats demo</title>
+<meta name="description" content="Watch three football games play out live, crash the stats service mid-game, and watch it recover without missing a play.">
+<meta property="og:title" content="UTDSports · Live football stats demo">
+<meta property="og:description" content="Watch three football games play out live, crash the stats service mid-game, and watch it recover without missing a play.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700;800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #111214; --panel: #1b1c1f; --raise: #25262b; --line: #303136;
+    --text: #f5f5f5; --muted: #9a9ca3;
+    --accent: #e63946; --good: #42c77a; --warn: #f2b84b; --bad: #ff6b76; --follow: #5aa9ff;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-family: 'Inter', system-ui, sans-serif; font-size: 14px; line-height: 1.45; }
+  main { max-width: 1280px; margin: 0 auto; padding: 20px 32px 40px; }
+  h1, h2 { font-family: 'Barlow Condensed', 'Arial Narrow', sans-serif; text-transform: uppercase; margin: 0; }
+  h1 { font-size: 30px; font-weight: 800; }
+  h1 b { color: var(--accent); font-weight: 800; }
+  h2 { font-size: 20px; font-weight: 700; letter-spacing: 0.8px; margin-bottom: 10px; }
+  a { color: var(--follow); }
+  .tagline { font-size: 10px; font-weight: 500; letter-spacing: 1px; text-transform: uppercase; color: var(--muted); }
+  .muted, .empty { color: var(--muted); }
+
+  button { font: inherit; color: inherit; cursor: pointer; }
+  button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid var(--follow); outline-offset: 2px; }
+  .btn { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; padding: 0 18px; border: 1px solid #45464d; border-radius: 999px; background: transparent; color: var(--text); font-size: 13px; font-weight: 600; white-space: nowrap; text-decoration: none; }
+  .btn:hover { border-color: #8a8c94; }
+  .btn.small { min-height: 32px; padding: 0 13px; font-size: 12px; }
+
+  .topbar { display: flex; align-items: center; gap: 12px; min-height: 62px; padding: 0 32px; background: #17181b; border-bottom: 1px solid var(--line); }
+  .topbar .right { display: flex; align-items: center; gap: 12px; margin-left: auto; }
+
+  .badge { display: inline-block; padding: 3px 11px; border: 1px solid var(--line); border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase; white-space: nowrap; }
+  .badge.good { color: var(--good); border-color: rgba(66,199,122,.4); background: rgba(66,199,122,.09); }
+  .badge.warn { color: var(--warn); border-color: rgba(242,184,75,.4); background: rgba(242,184,75,.09); }
+  .badge.bad, .badge.live { color: var(--bad); border-color: rgba(230,57,70,.4); background: rgba(230,57,70,.1); }
+
+  .team-badge { display: grid; place-items: center; flex: none; width: 34px; height: 34px; border: 2px solid rgba(255,255,255,.18); border-radius: 50%; background: var(--raise); font: 800 16px 'Barlow Condensed', 'Arial Narrow', sans-serif; }
+  .team-HAWKS { background: #c0472f; } .team-BEARS { background: #7a4f33; }
+  .team-LIONS { background: #a97d0c; } .team-WOLVES { background: #52618a; }
+  .team-SHARKS { background: #16788c; } .team-EAGLES { background: #2c7148; }
+
+  .panel, .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; }
+  .panel { min-width: 0; padding: 16px 20px; overflow-x: auto; }
+  .columns, .game-columns { display: grid; gap: 16px; margin-top: 16px; }
+  .columns { grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); }
+  .game-columns { grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr); align-items: start; }
+  .scroll { height: 300px; overflow-y: auto; }
+  .scroll.tall { height: 56vh; min-height: 280px; }
+
+  /* The "try to break it" banner */
+  .intro { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px 32px; align-items: center; margin-bottom: 16px; border-color: #3b3c43; transition: border-color .2s, background .2s; }
+  .intro.down { border-color: rgba(230,57,70,.65); background: #221719; }
+  .intro.catching { border-color: rgba(242,184,75,.6); background: #211d15; }
+  .intro.ok { border-color: rgba(66,199,122,.5); background: #16201a; }
+  .intro h2 { font-size: 26px; margin-bottom: 6px; }
+  .intro p { margin: 0; font-size: 15px; max-width: 70ch; min-height: 44px; }
+  .steps { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; padding: 0; list-style: none; }
+  .steps li { display: flex; align-items: center; gap: 8px; padding: 6px 12px 6px 6px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 12px; font-weight: 600; }
+  .steps li i { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--raise); font-style: normal; font-size: 11px; }
+  .steps li.now { color: var(--text); border-color: #6a6c74; }
+  .steps li.now i { background: var(--accent); color: #fff; }
+  .steps li.done { color: var(--good); }
+  .steps li.done i { background: rgba(66,199,122,.18); color: var(--good); }
+  .controls { display: flex; flex-direction: column; gap: 10px; min-width: 260px; }
+  .btn.big { min-height: 50px; font-size: 15px; font-weight: 700; background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.big:hover { filter: brightness(1.1); }
+  .btn.big.restart { background: var(--good); border-color: var(--good); color: #06210f; }
+  .btn.big:disabled { opacity: .45; cursor: default; filter: none; }
+  .row { display: flex; gap: 8px; justify-content: space-between; align-items: center; }
+  .speed { display: flex; border: 1px solid #45464d; border-radius: 999px; overflow: hidden; }
+  .speed button { border: 0; background: transparent; min-height: 30px; padding: 0 10px; font-size: 12px; font-weight: 600; color: var(--muted); }
+  .speed button[aria-pressed="true"] { background: var(--raise); color: var(--text); }
+
+  /* Game cards */
+  .games { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 16px; }
+  .card { padding: 14px 18px; cursor: pointer; transition: border-color .2s; }
+  .card:hover { background: #212226; }
+  .card.stale { border-color: var(--warn); }
+  .team { display: flex; align-items: center; gap: 12px; padding: 6px 0; }
+  .team-name { flex: 1; min-width: 0; }
+  .team-name strong { font-size: 16px; }
+  .team-name small { display: block; color: var(--muted); font-size: 11px; }
+  .points { font: 700 38px/1 'Barlow Condensed', 'Arial Narrow', sans-serif; font-variant-numeric: tabular-nums; }
+  .points.trailing { color: var(--muted); }
+  .card footer { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 6px; padding-top: 10px; border-top: 1px solid var(--line); }
+
+  /* One game */
+  .hero { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 24px; margin-top: 12px; padding: 18px 28px; }
+  .side { display: flex; align-items: center; gap: 16px; }
+  .side.away { flex-direction: row-reverse; text-align: right; }
+  .side .team-badge { width: 64px; height: 64px; font-size: 28px; }
+  .side h2 { font-size: 30px; margin: 0; }
+  .side .points { font-size: 68px; margin-left: auto; }
+  .side.away .points { margin-left: 0; margin-right: auto; }
+  .tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--line); }
+  .tabs button { background: none; border: 0; border-bottom: 3px solid transparent; padding: 0 14px 10px; font-weight: 700; color: var(--muted); }
+  .tabs button[aria-selected='true'] { color: var(--text); border-bottom-color: var(--accent); }
+  .tabs em { margin-left: 4px; padding: 1px 8px; border-radius: 999px; background: var(--raise); font-size: 11px; font-style: normal; }
+
+  ul.plays { list-style: none; margin: 0; padding: 0; }
+  .plays li { display: flex; align-items: center; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+  .plays li:last-child { border-bottom: none; }
+  .plays .team-badge { width: 30px; height: 30px; font-size: 14px; }
+  .sequence { width: 24px; flex: none; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .tag { flex: none; width: 84px; padding: 3px 0; border-radius: 6px; background: var(--raise); color: #c9cbd1; font-size: 10px; font-weight: 800; letter-spacing: .6px; text-align: center; }
+  .tag.td { background: var(--accent); color: #fff; }
+  .tag.turnover { background: var(--warn); color: #241a02; }
+  .tag.gain { background: #2b4b6f; color: #cfe4ff; }
+  .tag.fg { background: #235c3a; color: #d3f5e0; }
+  .what { flex: 1; min-width: 0; }
+  .what strong { font-weight: 600; }
+  .what small { display: block; color: var(--muted); font-size: 11px; }
+  .origin { color: #777980; font-size: 11px; font-variant-numeric: tabular-nums; }
+
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 13px; }
+  th, td { padding: 8px 10px 8px 0; text-align: left; white-space: nowrap; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-size: 10px; font-weight: 700; letter-spacing: .8px; text-transform: uppercase; }
+  tbody tr:last-child td { border-bottom: none; }
+  .stats th, .stats td { padding: 12px 0; font-size: 15px; text-align: right; }
+  .stats th { font-size: 11px; }
+  .stats td:first-child { color: var(--muted); text-align: left; }
+
+  .service { padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .service-title { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .service small { display: block; color: var(--muted); font-size: 12px; margin-top: 3px; }
+  .lagbar { height: 6px; margin-top: 8px; border-radius: 4px; background: var(--raise); overflow: hidden; }
+  .lagbar i { display: block; height: 100%; background: var(--warn); transition: width .2s; }
+  .partitions { margin-top: 10px; }
+  .warn-text { color: var(--warn); font-weight: 700; }
+
+  .console { font: 12px/1.6 ui-monospace, 'Cascadia Code', Consolas, monospace; background: #0b0c0e; border-radius: 9px; padding: 10px 12px; }
+  .console div { white-space: pre-wrap; overflow-wrap: anywhere; color: #a9abb2; }
+  .console .info { color: #6fd3e0; }
+  .console .catch { color: var(--warn); }
+  .console .ok { color: var(--good); }
+  .console .err { color: var(--bad); font-weight: 700; }
+
+  .about { margin-top: 16px; }
+  .about summary { cursor: pointer; font-weight: 700; font-size: 15px; }
+  .about div { max-width: 75ch; }
+  .about p, .about li { color: #c9cbd1; }
+  .about ol { padding-left: 20px; }
+  .about li { margin: 6px 0; }
+  .credit { margin-top: 20px; color: var(--muted); font-size: 12px; text-align: center; }
+
+  @media (max-width: 1000px) {
+    main { padding: 16px 16px 32px; }
+    .topbar { padding: 0 16px; }
+    .topbar .tagline { display: none; }
+    .intro { grid-template-columns: minmax(0, 1fr); }
+    .controls { min-width: 0; }
+    .origin { display: none; }
+  }
+  @media (max-width: 800px) {
+    .columns, .game-columns, .hero { grid-template-columns: minmax(0, 1fr); }
+    .hero { justify-items: center; padding: 16px; }
+    .side, .side.away { width: 100%; flex-direction: row; text-align: left; }
+    .side.away .points { margin-left: auto; margin-right: 0; }
+    .topbar h1 { font-size: 26px; }
+    .plays li { gap: 8px; }
+    .plays .tag { width: 74px; }
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <h1><b>UTD</b>Sports</h1>
+  <span class="tagline">Up To Date Sports</span>
+  <div class="right">
+    <span class="badge good" id="health">Live</span>
+    <a class="btn small" href="https://github.com/PatrickH1017/CSC311_ExtraCredit" target="_blank" rel="noopener">View the code</a>
+  </div>
+</header>
+
+<main>
+  <section class="panel intro" id="intro">
+    <div>
+      <h2 id="headline">Try to break it</h2>
+      <p id="status" aria-live="polite"></p>
+      <ol class="steps">
+        <li id="step1"><i>1</i>Watch the plays come in</li>
+        <li id="step2"><i>2</i>Crash the stats service</li>
+        <li id="step3"><i>3</i>Restart it and watch it catch up</li>
+      </ol>
+    </div>
+    <div class="controls">
+      <button class="btn big" id="crash">Crash the stats service</button>
+      <div class="row">
+        <button class="btn small" id="pause">Pause</button>
+        <div class="speed" role="group" aria-label="Speed">
+          <button data-speed="1" aria-pressed="true">1x</button>
+          <button data-speed="2" aria-pressed="false">2x</button>
+          <button data-speed="4" aria-pressed="false">4x</button>
+        </div>
+        <button class="btn small" id="reset">New games</button>
+      </div>
+    </div>
+  </section>
+
+  <div id="scores-view">
+    <section class="games" id="games"></section>
+
+    <div class="columns">
+      <section class="panel">
+        <h2>Services</h2>
+        <div id="services"></div>
+      </section>
+      <section class="panel">
+        <h2>Stats service log</h2>
+        <div class="console scroll" id="console"></div>
+      </section>
+    </div>
+
+    <div class="columns">
+      <section class="panel">
+        <h2>Big plays</h2>
+        <div class="scroll" id="alerts"></div>
+      </section>
+      <section class="panel">
+        <h2>Raw feed (game-plays topic)</h2>
+        <div class="scroll" id="feed"></div>
+      </section>
+    </div>
+  </div>
+
+  <div id="game-view" hidden>
+    <button class="btn small" id="back">‹ All games</button>
+    <section class="panel hero" id="hero"></section>
+    <div class="game-columns">
+      <section class="panel">
+        <div class="tabs" role="tablist">
+          <button role="tab" id="tab-plays" aria-selected="true">Play-by-play</button>
+          <button role="tab" id="tab-big" aria-selected="false">Big plays <em id="big-count">0</em></button>
+        </div>
+        <div class="scroll tall" id="game-feed"></div>
+      </section>
+      <section class="panel">
+        <h2>Team stats</h2>
+        <div id="game-stats"></div>
+      </section>
+    </div>
+  </div>
+
+  <details class="panel about">
+    <summary>How this works</summary>
+    <div>
+      <p>UTDSports is a real-time football stats app I built with Michael Hickey and Phillip Dhanpaul III. I built the Kafka streaming side and the crash recovery, Michael built the accounts and database, and Phillip worked on the frontend. The full version runs on Java 21, Apache Kafka with three brokers, PostgreSQL and React.</p>
+      <p>This page is a version that runs entirely in your browser, so you can try it without installing anything. The game simulator, the stats logic and the alert rules are ported from the Java code, and Kafka is simulated in JavaScript. The teams and games are made up.</p>
+      <ol>
+        <li><strong>A producer</strong> sends out one play at a time, tagged with its game.</li>
+        <li><strong>Kafka</strong> stores the plays in order. Each game goes to a partition, and each play gets a numbered spot in it called an offset.</li>
+        <li><strong>The stats service</strong> reads the plays and keeps the score. After each batch it saves its totals and its offset together.</li>
+        <li><strong>The alert service</strong> reads the same plays on its own and flags touchdowns, turnovers and gains of 20 or more yards. That's why alerts keep working when stats is down.</li>
+        <li><strong>When the stats service crashes</strong>, the plays keep piling up in Kafka. On restart it loads what it last saved and continues from that offset, so nothing is lost or counted twice.</li>
+        <li><strong>When a game ends</strong>, the score it calculated is checked against the official final. A match gets the “verified” badge.</li>
+      </ol>
+    </div>
+  </details>
+
+  <p class="credit">
+    Built by Patrick Hickey, Michael Hickey and Phillip Dhanpaul III for CSC 311 at Farmingdale State College ·
+    <a href="https://patrickh1017.github.io">Portfolio</a> ·
+    <a href="https://github.com/PatrickH1017/CSC311_ExtraCredit">Source code</a>
+  </p>
+</main>
+
+<script>
+"use strict";
+
+const GAME_IDS = ["HAWKS-BEARS", "LIONS-WOLVES", "SHARKS-EAGLES"];
+const PLAYS_PER_GAME = 60;
+const PARTITIONS = 3;
+const SEND_EVERY_MS = 700;    // same pace as the Java producer's default
+const POLL_EVERY_MS = 300;    // same as the Java consumer's poll timeout
+const CATCH_UP_EVERY_MS = 220;
+const RESTART_MS = 900;
+
+/* ---------- Game simulator, ported from GameSimulator.java ---------- */
+
+// java.util.Random, so seed 311 produces the same games as the Java app.
+function javaRandom(seed) {
+  const MASK = (1n << 48n) - 1n;
+  let s = (BigInt(seed) ^ 0x5DEECE66Dn) & MASK;
+  const next = bits => {
+    s = (s * 0x5DEECE66Dn + 0xBn) & MASK;
+    return Number(BigInt.asIntN(32, s >> (48n - BigInt(bits))));
+  };
+  return {
+    nextInt(bound) {
+      if ((bound & -bound) === bound) return Number((BigInt(bound) * BigInt(next(31))) >> 31n);
+      let bits, val;
+      do { bits = next(31); val = bits % bound; } while (bits - val + (bound - 1) > 0x7FFFFFFF);
+      return val;
+    },
+    nextBoolean() { return next(1) !== 0; }
+  };
+}
+
+function simulate(seed) {
+  const random = javaRandom(seed);
+  const games = GAME_IDS.map(id => {
+    const teams = id.split("-");
+    return { id, teams, score: { [teams[0]]: 0, [teams[1]]: 0 }, possession: 0 };
+  });
+  const events = [];
+  for (let sequence = 1; sequence <= PLAYS_PER_GAME; sequence++) {
+    for (const game of games) {
+      const team = game.teams[game.possession];
+      let type, yards = 0, points = 0;
+      const roll = random.nextInt(100);
+      if (roll < 36) {
+        type = "RUN";
+        yards = random.nextInt(100) < 6 ? 20 + random.nextInt(30) : random.nextInt(14) - 3;
+      } else if (roll < 66) {
+        type = "PASS";
+        yards = 3 + random.nextInt(random.nextInt(100) < 20 ? 40 : 14);
+      } else if (roll < 82) {
+        type = "INCOMPLETE";
+      } else if (roll < 89) {
+        type = "TOUCHDOWN"; yards = 1 + random.nextInt(45); points = 7;
+      } else if (roll < 93) {
+        type = "FIELD_GOAL"; points = 3;
+      } else if (roll < 97) {
+        type = "INTERCEPTION";
+      } else {
+        type = "FUMBLE";
+      }
+      game.score[team] += points;
+      let changesHands = ["TOUCHDOWN", "FIELD_GOAL", "INTERCEPTION", "FUMBLE"].includes(type);
+      if (type === "INCOMPLETE") changesHands = random.nextBoolean();
+      if (changesHands) game.possession = 1 - game.possession;
+      events.push({ gameId: game.id, sequence, type, team, yards, points, officialScore: null });
+    }
+  }
+  for (const game of games) {
+    events.push({ gameId: game.id, sequence: PLAYS_PER_GAME + 1, type: "GAME_END", team: "", yards: 0, points: 0,
+                  officialScore: { ...game.score } });
+  }
+  return events;
+}
+
+// Kafka's default partitioner hashes the message key with murmur2.
+function partitionOf(key) {
+  const data = new TextEncoder().encode(key);
+  const m = 0x5bd1e995;
+  let h = (0x9747b28c ^ data.length) | 0;
+  const words = data.length >> 2;
+  for (let i = 0; i < words; i++) {
+    let k = data[i * 4] | (data[i * 4 + 1] << 8) | (data[i * 4 + 2] << 16) | (data[i * 4 + 3] << 24);
+    k = Math.imul(k, m); k ^= k >>> 24; k = Math.imul(k, m);
+    h = Math.imul(h, m); h ^= k;
+  }
+  const t = data.length & ~3, rest = data.length & 3;
+  if (rest === 3) h ^= data[t + 2] << 16;
+  if (rest >= 2) h ^= data[t + 1] << 8;
+  if (rest >= 1) { h ^= data[t]; h = Math.imul(h, m); }
+  h ^= h >>> 13; h = Math.imul(h, m); h ^= h >>> 15;
+  return (h & 0x7fffffff) % PARTITIONS;
+}
+
+/* ---------- Alert rules, ported from AlertRules.java ---------- */
+
+function alertFor(e) {
+  switch (e.type) {
+    case "TOUCHDOWN": return `TOUCHDOWN ${e.team} (${e.yards} yards)`;
+    case "INTERCEPTION": return `INTERCEPTION thrown by ${e.team}`;
+    case "FUMBLE": return `FUMBLE lost by ${e.team}`;
+    case "RUN": case "PASS": return e.yards >= 20 ? `BIG ${e.type} ${e.team} +${e.yards} yards` : null;
+    default: return null;
+  }
+}
+
+/* ---------- Stats logic, ported from GameStats.java and TeamStats.java ---------- */
+
+const NO_STATS = { points: 0, yards: 0, plays: 0, turnovers: 0 };
+
+function applyPlay(games, e) {
+  const g = games[e.gameId] ||= { lastSequence: 0, missing: 0, teams: {}, official: null };
+  if (e.sequence <= g.lastSequence) return g;               // duplicate, already counted
+  g.missing += e.sequence - g.lastSequence - 1;
+  g.lastSequence = e.sequence;
+  if (e.type === "GAME_END") {
+    g.official = e.officialScore;
+  } else {
+    const t = g.teams[e.team] ||= { ...NO_STATS };
+    t.points += e.points; t.yards += e.yards; t.plays += 1;
+    if (e.type === "INTERCEPTION" || e.type === "FUMBLE") t.turnovers += 1;
+  }
+  return g;
+}
+
+function matchesOfficial(g) {
+  return g.missing === 0 &&
+    Object.entries(g.official).every(([team, pts]) => (g.teams[team] || NO_STATS).points === pts);
+}
+
+/* ---------- State ---------- */
+
+let S;
+let speed = 1;
+let paused = false;
+let selected = null;
+let tab = "plays";
+let dirty = true;
+
+function fresh(seed) {
+  return {
+    events: simulate(seed),
+    sent: 0,
+    log: Array.from({ length: PARTITIONS }, () => []),   // the "topic"
+    plays: [],                                           // newest first
+    latest: {},                                          // newest sequence per game
+    status: "up",                                        // up | down | restarting | catching
+    memory: { offsets: Array(PARTITIONS).fill(0), games: {} },  // lost in a crash
+    disk: { offsets: Array(PARTITIONS).fill(0), games: {} },    // survives a crash
+    published: {},                                       // what the dashboard shows
+    alertOffsets: Array(PARTITIONS).fill(0),
+    alerts: [],
+    lines: [],
+    backlogEnd: null,
+    caughtUp: 0,
+    lastMissed: 0,
+    recovered: false,
+    everCrashed: false,
+    sendTimer: SEND_EVERY_MS,
+    pollTimer: 0,
+    restartTimer: 0,
+  };
+}
+
+const clone = x => JSON.parse(JSON.stringify(x));
+
+function say(text, kind) {
+  S.lines.push({ text, kind });
+  if (S.lines.length > 250) S.lines.shift();
+  dirty = true;
+}
+
+function newGames(seed) {
+  S = fresh(seed);
+  say("Stats service running. Waiting for plays on game-plays.", "info");
+  dirty = true;
+}
+
+/* ---------- The three programs ---------- */
+
+function produce() {
+  const e = S.events[S.sent++];
+  const p = partitionOf(e.gameId);
+  const record = { ...e, partition: p, offset: S.log[p].length };
+  S.log[p].push(record);
+  S.plays.unshift(record);
+  S.latest[e.gameId] = e.sequence;
+  dirty = true;
+}
+
+function runAlerts() {
+  for (let p = 0; p < PARTITIONS; p++) {
+    while (S.alertOffsets[p] < S.log[p].length) {
+      const r = S.log[p][S.alertOffsets[p]++];
+      const text = alertFor(r);
+      if (text) { S.alerts.unshift({ text, gameId: r.gameId, sequence: r.sequence }); dirty = true; }
+    }
+  }
+}
+
+function lag() {
+  const offsets = S.status === "down" || S.status === "restarting" ? S.disk.offsets : S.memory.offsets;
+  return S.log.reduce((n, part, p) => n + part.length - offsets[p], 0);
+}
+
+function pollStats() {
+  const catching = S.status === "catching";
+  let did = false;
+  for (let p = 0; p < PARTITIONS; p++) {
+    let budget = catching ? 1 : Infinity;
+    while (budget-- > 0 && S.memory.offsets[p] < S.log[p].length) {
+      const r = S.log[p][S.memory.offsets[p]++];
+      const g = applyPlay(S.memory.games, r);
+      did = true;
+      const late = catching && r.offset < S.backlogEnd[p];
+      if (late) S.caughtUp++;
+      if (r.type === "GAME_END") {
+        const [a, b] = r.gameId.split("-");
+        const pts = t => (g.teams[t] || NO_STATS).points;
+        const ok = matchesOfficial(g);
+        say(`FINAL ${r.gameId}: computed ${a} ${pts(a)} - ${b} ${pts(b)} | official ${a} ${r.officialScore[a]} - ${b} ${r.officialScore[b]} | events missed: ${g.missing} | ${ok ? "MATCH" : "MISMATCH"}`, ok ? "ok" : "err");
+      } else {
+        say(`${late ? "[catch-up]" : "[live]    "} P${p} @${r.offset}  ${r.gameId} #${r.sequence}  ${r.type} ${r.team} ${r.yards} yds`, late ? "catch" : "");
+      }
+    }
+  }
+  if (did) {
+    // Same order as StatsService.java: save totals and offsets together, then publish.
+    S.disk = clone(S.memory);
+    S.published = clone(S.memory.games);
+    dirty = true;
+  }
+  if (catching && S.memory.offsets.every((o, p) => o >= S.backlogEnd[p])) {
+    say(`Caught up: ${S.caughtUp} plays processed from the backlog.`, "ok");
+    S.lastMissed = S.caughtUp;
+    S.recovered = true;
+    S.status = "up";
+    dirty = true;
+  }
+}
+
+function crash() {
+  S.status = "down";
+  S.memory = null;
+  S.everCrashed = true;
+  S.recovered = false;
+  say("✖ Stats service crashed. Everything it had in memory is gone.", "err");
+}
+
+function restart() {
+  S.status = "restarting";
+  S.restartTimer = RESTART_MS;
+  say("Starting the stats service again...", "info");
+}
+
+function finishRestart() {
+  S.memory = clone(S.disk);
+  S.published = clone(S.disk.games);
+  S.backlogEnd = S.log.map(part => part.length);
+  S.caughtUp = 0;
+  S.log.forEach((part, p) =>
+    say(`Partition ${p}: totals restored, resuming at offset ${S.disk.offsets[p]}, ${part.length - S.disk.offsets[p]} messages waiting`, "info"));
+  S.status = "catching";
+  S.pollTimer = CATCH_UP_EVERY_MS;
+  dirty = true;
+}
+
+function tick(dt) {
+  if (paused) return;
+  const t = dt * speed;
+
+  S.sendTimer -= t;
+  while (S.sendTimer <= 0 && S.sent < S.events.length) {
+    produce();
+    S.sendTimer += SEND_EVERY_MS;
+  }
+  if (S.sent >= S.events.length) S.sendTimer = 0;
+  runAlerts();
+
+  if (S.status === "restarting") {
+    S.restartTimer -= dt;
+    if (S.restartTimer <= 0) finishRestart();
+  } else if (S.status === "up" || S.status === "catching") {
+    S.pollTimer -= S.status === "catching" ? dt : t;
+    if (S.pollTimer <= 0) {
+      S.pollTimer = S.status === "catching" ? CATCH_UP_EVERY_MS : POLL_EVERY_MS;
+      pollStats();
+    }
+  }
+}
+
+/* ---------- Drawing the screen ---------- */
+
+const $ = id => document.getElementById(id);
+const totals = (gameId, team) => S.published[gameId]?.teams?.[team] || NO_STATS;
+const behind = gameId => (S.latest[gameId] || 0) - (S.published[gameId]?.lastSequence || 0);
+const badgeFor = team => `<span class="team-badge team-${team}" aria-hidden="true">${team.slice(0, 2)}</span>`;
+
+function gameStatus(gameId) {
+  const g = S.published[gameId];
+  if (g?.official) return matchesOfficial(g) ? ["good", "Final · verified"] : ["bad", "Final · mismatch"];
+  const stopped = S.status !== "up";
+  if (behind(gameId) > (stopped ? 0 : 3)) {
+    const n = behind(gameId);
+    return ["warn", `Scoreboard ${n} ${n === 1 ? "play" : "plays"} behind`];
+  }
+  return S.latest[gameId] ? ["live", `Play ${S.latest[gameId]}`] : ["", "Kickoff"];
+}
+
+function setText(el, text) { if (el.textContent !== text) el.textContent = text; }
+function setHTML(el, html) { if (el._html !== html) { el.innerHTML = html; el._html = html; } }
+
+const PLAY_TAGS = { RUN: ["", "RUN"], PASS: ["", "PASS"], INCOMPLETE: ["", "INCOMPLETE"], TOUCHDOWN: ["td", "TD"],
+  FIELD_GOAL: ["fg", "FIELD GOAL"], INTERCEPTION: ["turnover", "INT"], FUMBLE: ["turnover", "FUMBLE"], GAME_END: ["", "FINAL"] };
+const ALERT_TAGS = { TOUCHDOWN: ["td", "TD"], INTERCEPTION: ["turnover", "INT"], FUMBLE: ["turnover", "FUMBLE"], BIG: ["gain", "BIG GAIN"] };
+
+function gain(yards) {
+  if (yards === 0) return "no gain";
+  const n = Math.abs(yards), unit = n === 1 ? "yard" : "yards";
+  return yards < 0 ? `a loss of ${n} ${unit}` : `${n} ${unit}`;
+}
+
+function describe(p) {
+  switch (p.type) {
+    case "RUN": return `Run for ${gain(p.yards)}`;
+    case "PASS": return `Pass for ${gain(p.yards)}`;
+    case "INCOMPLETE": return "Incomplete pass";
+    case "TOUCHDOWN": return `Touchdown, ${p.yards} ${p.yards === 1 ? "yard" : "yards"}`;
+    case "FIELD_GOAL": return "Field goal";
+    case "INTERCEPTION": return "Interception";
+    case "FUMBLE": return "Fumble lost";
+    default: return "End of game";
+  }
+}
+
+function alertList(alerts, label) {
+  if (!alerts.length) return '<p class="empty">No big plays yet.</p>';
+  return '<ul class="plays">' + alerts.map(a => {
+    const [style, tag] = ALERT_TAGS[a.text.split(" ")[0]];
+    return `<li><span class="tag ${style}">${tag}</span><div class="what"><strong>${a.text}</strong><small>${label(a)}</small></div></li>`;
+  }).join("") + "</ul>";
+}
+
+// The three cards are built once and updated in place, so a click is never lost to a redraw.
+function buildCards() {
+  $("games").innerHTML = GAME_IDS.map(id => `
+    <article class="card" data-game="${id}">
+      ${id.split("-").map(team => `
+        <div class="team" data-team="${team}">
+          ${badgeFor(team)}
+          <div class="team-name"><strong>${team}</strong><small></small></div>
+          <span class="points">0</span>
+        </div>`).join("")}
+      <footer><span class="badge"></span><button class="btn small">Open game ›</button></footer>
+    </article>`).join("");
+}
+
+function drawCards() {
+  for (const card of document.querySelectorAll(".card")) {
+    const id = card.dataset.game;
+    const best = Math.max(...id.split("-").map(t => totals(id, t).points));
+    for (const row of card.querySelectorAll(".team")) {
+      const t = totals(id, row.dataset.team);
+      setText(row.querySelector("small"), `${t.yards} yds · ${t.turnovers} ${t.turnovers === 1 ? "turnover" : "turnovers"}`);
+      const pts = row.querySelector(".points");
+      setText(pts, String(t.points));
+      pts.classList.toggle("trailing", t.points < best);
+    }
+    const [cls, text] = gameStatus(id);
+    const badge = card.querySelector(".badge");
+    badge.className = "badge " + cls;
+    setText(badge, text);
+    card.classList.toggle("stale", cls === "warn");
+  }
+}
+
+function drawGame() {
+  const [home, away] = selected.split("-");
+  const best = Math.max(totals(selected, home).points, totals(selected, away).points);
+  const side = (team, cls) => `<div class="side ${cls}">${badgeFor(team)}<h2>${team}</h2>
+    <span class="points${totals(selected, team).points < best ? " trailing" : ""}">${totals(selected, team).points}</span></div>`;
+  const [cls, text] = gameStatus(selected);
+  setHTML($("hero"), side(home, "home") + `<span class="badge ${cls}">${text}</span>` + side(away, "away"));
+
+  const alerts = S.alerts.filter(a => a.gameId === selected);
+  setText($("big-count"), String(alerts.length));
+  if (tab === "big") {
+    setHTML($("game-feed"), alertList(alerts, a => `Play ${a.sequence}`));
+  } else {
+    const plays = S.plays.filter(p => p.gameId === selected);
+    setHTML($("game-feed"), plays.length ? '<ul class="plays">' + plays.map(p => {
+      const [style, tag] = PLAY_TAGS[p.type];
+      return `<li><span class="sequence">${p.sequence}</span>${p.team ? badgeFor(p.team) : '<span class="team-badge"></span>'}
+        <span class="tag ${style}">${tag}</span>
+        <div class="what"><strong>${describe(p)}</strong>${p.points ? `<small>+${p.points} points</small>` : ""}</div>
+        <span class="origin">partition ${p.partition} · offset ${p.offset}</span></li>`;
+    }).join("") + "</ul>" : '<p class="empty">No plays yet.</p>');
+  }
+
+  const rows = [["Points", "points"], ["Total yards", "yards"], ["Plays", "plays"], ["Turnovers", "turnovers"]];
+  setHTML($("game-stats"), `<table class="stats"><thead><tr><th></th><th>${home}</th><th>${away}</th></tr></thead><tbody>` +
+    rows.map(([label, key]) => `<tr><td>${label}</td><td>${totals(selected, home)[key]}</td><td>${totals(selected, away)[key]}</td></tr>`).join("") +
+    "</tbody></table>");
+}
+
+function drawServices() {
+  const n = lag();
+  const state = { up: ["good", "Running"], down: ["bad", "Crashed"], restarting: ["warn", "Restarting"], catching: ["warn", "Catching up"] }[S.status];
+  const saved = S.status === "down" || S.status === "restarting" ? S.disk.offsets : S.memory.offsets;
+  const rows = S.log.map((part, p) => {
+    const game = GAME_IDS.filter(id => partitionOf(id) === p).join(", ") || "–";
+    const waiting = part.length - saved[p];
+    return `<tr><td>${p}</td><td>${game}</td><td>${part.length}</td><td>${saved[p]}</td><td class="${waiting > 1 ? "warn-text" : ""}">${waiting}</td></tr>`;
+  }).join("");
+  setHTML($("services"), `
+    <div class="service">
+      <div class="service-title"><strong>stats-service</strong><span class="badge ${state[0]}">${state[1]}</span></div>
+      <small>${n} ${n === 1 ? "play" : "plays"} waiting to be read</small>
+      <div class="lagbar"><i style="width:${Math.min(100, n * 2.5)}%"></i></div>
+    </div>
+    <div class="service">
+      <div class="service-title"><strong>alert-service</strong><span class="badge good">Running</span></div>
+      <small>Reads the same plays independently</small>
+    </div>
+    <div class="partitions"><table>
+      <thead><tr><th>Partition</th><th>Game</th><th>Stored</th><th>Read</th><th>Waiting</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>`);
+}
+
+function drawStatus() {
+  const intro = $("intro");
+  const finished = S.sent >= S.events.length;
+  const allFinal = GAME_IDS.every(id => S.published[id]?.official);
+  const n = lag();
+  let text, cls = "", head = "Try to break it";
+
+  if (S.status === "down") {
+    cls = "down"; head = "The stats service is down";
+    text = finished
+      ? `The games ended without it, and ${n} plays are waiting in Kafka. Restart it and see if the scores come out right.`
+      : `Plays are still coming in, but the scores are frozen. ${n} ${n === 1 ? "play is" : "plays are"} waiting in Kafka. Big-play alerts still work, because that's a separate service.`;
+  } else if (S.status === "restarting") {
+    cls = "catching"; head = "Restarting";
+    text = "It's loading the last totals it saved, and the spot in Kafka it had read up to.";
+  } else if (S.status === "catching") {
+    cls = "catching"; head = "Catching up";
+    text = "It's back, and it's reading the plays it missed, starting exactly where it left off.";
+  } else if (allFinal) {
+    cls = "ok"; head = "Final";
+    text = S.everCrashed
+      ? "All three games are over, and every score matches the official result, even with the crash. Plays lost: 0."
+      : "All three games are over, and every score matches the official result. Start new games and try crashing it halfway through.";
+  } else if (S.recovered) {
+    cls = "ok"; head = "It recovered";
+    text = `It processed the ${S.lastMissed} plays it missed, with none lost and none counted twice. You can crash it again if you want.`;
+  } else {
+    text = "Three games are being played right now. Every play goes into Kafka, and a separate stats service turns those plays into the scores below. Crash it and see what happens.";
+  }
+
+  intro.className = "panel intro " + cls;
+  setText($("headline"), head);
+  setText($("status"), text);
+
+  const step = !S.everCrashed ? (S.sent < 6 ? 1 : 2) : (S.recovered ? 4 : 3);
+  [1, 2, 3].forEach(i => {
+    const li = $("step" + i);
+    li.classList.toggle("now", i === step);
+    li.classList.toggle("done", i < step);
+  });
+
+  const btn = $("crash");
+  const down = S.status === "down";
+  setText(btn, down ? "Restart the stats service" : S.status === "up" ? "Crash the stats service" : "Recovering...");
+  btn.classList.toggle("restart", down);
+  btn.disabled = S.status === "restarting" || S.status === "catching" || (S.status === "up" && allFinal);
+
+  const health = $("health");
+  health.className = "badge " + (down ? "bad" : S.status !== "up" ? "warn" : "good");
+  setText(health, down ? "Stats down" : S.status !== "up" ? "Recovering" : paused ? "Paused" : allFinal ? "Final" : "Live");
+}
+
+function draw() {
+  drawStatus();
+  if (selected) { drawGame(); return; }
+  drawCards();
+  drawServices();
+  // Newest line first, so what just happened is always in view.
+  setHTML($("console"), S.lines.slice().reverse().map(l => `<div class="${l.kind}">${l.text}</div>`).join(""));
+  setHTML($("alerts"), alertList(S.alerts, a => a.gameId));
+  setHTML($("feed"), S.plays.length
+    ? '<table><thead><tr><th>Partition</th><th>Offset</th><th>Game</th><th>Play</th><th>Yards</th></tr></thead><tbody>' +
+      S.plays.map(p => `<tr><td>${p.partition}</td><td>${p.offset}</td><td>${p.gameId}</td><td>${p.type} ${p.team}</td><td>${p.yards}</td></tr>`).join("") +
+      "</tbody></table>"
+    : '<p class="empty">Waiting for the first play.</p>');
+}
+
+/* ---------- Controls ---------- */
+
+function show(gameId) {
+  selected = gameId;
+  tab = "plays";
+  $("scores-view").hidden = !!gameId;
+  $("game-view").hidden = !gameId;
+  $("tab-plays").setAttribute("aria-selected", "true");
+  $("tab-big").setAttribute("aria-selected", "false");
+  dirty = true;
+}
+
+$("games").addEventListener("click", e => {
+  const card = e.target.closest(".card");
+  if (card) show(card.dataset.game);
+});
+$("back").addEventListener("click", () => show(null));
+["plays", "big"].forEach(name => $("tab-" + name).addEventListener("click", () => {
+  tab = name;
+  $("tab-plays").setAttribute("aria-selected", String(name === "plays"));
+  $("tab-big").setAttribute("aria-selected", String(name === "big"));
+  dirty = true;
+}));
+$("crash").addEventListener("click", () => {
+  if (S.status === "up") crash();
+  else if (S.status === "down") restart();
+  if (paused) { paused = false; setText($("pause"), "Pause"); }
+  dirty = true;
+});
+$("pause").addEventListener("click", () => {
+  paused = !paused;
+  setText($("pause"), paused ? "Resume" : "Pause");
+  dirty = true;
+});
+$("reset").addEventListener("click", () => {
+  paused = false;
+  setText($("pause"), "Pause");
+  newGames(Math.floor(Math.random() * 1e9));
+});
+document.querySelectorAll(".speed button").forEach(b => b.addEventListener("click", () => {
+  speed = Number(b.dataset.speed);
+  document.querySelectorAll(".speed button").forEach(x => x.setAttribute("aria-pressed", String(x === b)));
+}));
+
+/* ---------- Go ---------- */
+
+buildCards();
+newGames(311);
+let last = performance.now();
+setInterval(() => {
+  const now = performance.now();
+  tick(Math.min(now - last, 250));
+  last = now;
+  if (dirty) { dirty = false; draw(); }
+}, 100);
+draw();
+</script>
+</body>
+</html>
