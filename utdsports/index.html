@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>UTDSports · Live football stats demo</title>
-<meta name="description" content="Watch three football games play out live, crash the stats service mid-game, and watch it recover without missing a play.">
+<meta name="description" content="Watch three football games play out live, then try to break it: crash the stats service, send a play twice, or send one late.">
 <meta property="og:title" content="UTDSports · Live football stats demo">
-<meta property="og:description" content="Watch three football games play out live, crash the stats service mid-game, and watch it recover without missing a play.">
+<meta property="og:description" content="Watch three football games play out live, then try to break it: crash the stats service, send a play twice, or send one late.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700;800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -70,11 +70,20 @@
   .steps li.now i { background: var(--accent); color: #fff; }
   .steps li.done { color: var(--good); }
   .steps li.done i { background: rgba(66,199,122,.18); color: var(--good); }
-  .controls { display: flex; flex-direction: column; gap: 10px; min-width: 260px; }
+  .controls { display: flex; flex-direction: column; gap: 10px; min-width: 300px; }
   .btn.big { min-height: 50px; font-size: 15px; font-weight: 700; background: var(--accent); border-color: var(--accent); color: #fff; }
   .btn.big:hover { filter: brightness(1.1); }
   .btn.big.restart { background: var(--good); border-color: var(--good); color: #06210f; }
   .btn.big:disabled { opacity: .45; cursor: default; filter: none; }
+  .breaks { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .breaks .btn { min-height: 38px; padding: 0 8px; color: var(--warn); border-color: rgba(242,184,75,.5); }
+  .breaks .btn:hover { border-color: var(--warn); }
+  .breaks .btn:disabled { opacity: .4; cursor: default; border-color: rgba(242,184,75,.5); }
+  .notes { display: grid; gap: 10px; margin-bottom: 16px; }
+  .note { padding: 12px 18px; border: 1px solid rgba(242,184,75,.6); border-radius: 14px; background: #211d15; font-size: 15px; }
+  .note strong { display: block; margin-bottom: 2px; color: var(--warn); font: 700 19px 'Barlow Condensed', 'Arial Narrow', sans-serif; letter-spacing: .8px; text-transform: uppercase; }
+  .note.done { border-color: rgba(66,199,122,.5); background: #16201a; }
+  .note.done strong { color: var(--good); }
   .row { display: flex; gap: 8px; justify-content: space-between; align-items: center; }
   .speed { display: flex; border: 1px solid #45464d; border-radius: 999px; overflow: hidden; }
   .speed button { border: 0; background: transparent; min-height: 30px; padding: 0 10px; font-size: 12px; font-weight: 600; color: var(--muted); }
@@ -143,6 +152,7 @@
   .console .catch { color: var(--warn); }
   .console .ok { color: var(--good); }
   .console .err { color: var(--bad); font-weight: 700; }
+  .console .flag { color: var(--follow); font-weight: 600; }
 
   .about { margin-top: 16px; }
   .about summary { cursor: pointer; font-weight: 700; font-size: 15px; }
@@ -195,6 +205,10 @@
     </div>
     <div class="controls">
       <button class="btn big" id="crash">Crash the stats service</button>
+      <div class="breaks">
+        <button class="btn small" id="twice">Send a play twice</button>
+        <button class="btn small" id="late">Send a play late</button>
+      </div>
       <div class="row">
         <button class="btn small" id="pause">Pause</button>
         <div class="speed" role="group" aria-label="Speed">
@@ -206,6 +220,8 @@
       </div>
     </div>
   </section>
+
+  <div class="notes" id="notes" aria-live="polite" hidden></div>
 
   <div id="scores-view">
     <section class="games" id="games"></section>
@@ -262,6 +278,7 @@
         <li><strong>The stats service</strong> reads the plays and keeps the score. After each batch it saves its totals and its offset together.</li>
         <li><strong>The alert service</strong> reads the same plays on its own and flags touchdowns, turnovers and gains of 20 or more yards. That's why alerts keep working when stats is down.</li>
         <li><strong>When the stats service crashes</strong>, the plays keep piling up in Kafka. On restart it loads what it last saved and continues from that offset, so nothing is lost or counted twice.</li>
+        <li><strong>When a message misbehaves</strong>, the number on each play sorts it out. A play that arrives twice is ignored the second time. If a number gets skipped, the stats service knows one is missing and counts it whenever it shows up.</li>
         <li><strong>When a game ends</strong>, the score it calculated is checked against the official final. A match gets the “verified” badge.</li>
       </ol>
     </div>
@@ -384,11 +401,14 @@ function alertFor(e) {
 
 const NO_STATS = { points: 0, yards: 0, plays: 0, turnovers: 0 };
 
+// Adds one play to its game. Returns false if that play was already counted.
 function applyPlay(games, e) {
-  const g = games[e.gameId] ||= { lastSequence: 0, missing: 0, teams: {}, official: null };
-  if (e.sequence <= g.lastSequence) return g;               // duplicate, already counted
-  g.missing += e.sequence - g.lastSequence - 1;
-  g.lastSequence = e.sequence;
+  const g = games[e.gameId] ||= { lastSequence: 0, waitingFor: [], teams: {}, official: null };
+  // A low number is only a duplicate if we aren't waiting for it. Otherwise it's a play that arrived late.
+  if (e.sequence <= g.lastSequence && !g.waitingFor.includes(e.sequence)) return false;
+  g.waitingFor = g.waitingFor.filter(n => n !== e.sequence);
+  for (let n = g.lastSequence + 1; n < e.sequence; n++) g.waitingFor.push(n);
+  g.lastSequence = Math.max(g.lastSequence, e.sequence);
   if (e.type === "GAME_END") {
     g.official = e.officialScore;
   } else {
@@ -396,11 +416,11 @@ function applyPlay(games, e) {
     t.points += e.points; t.yards += e.yards; t.plays += 1;
     if (e.type === "INTERCEPTION" || e.type === "FUMBLE") t.turnovers += 1;
   }
-  return g;
+  return true;
 }
 
 function matchesOfficial(g) {
-  return g.missing === 0 &&
+  return g.waitingFor.length === 0 &&
     Object.entries(g.official).every(([team, pts]) => (g.teams[team] || NO_STATS).points === pts);
 }
 
@@ -426,6 +446,9 @@ function fresh(seed) {
     published: {},                                       // what the dashboard shows
     alertOffsets: Array(PARTITIONS).fill(0),
     alerts: [],
+    alertSeen: new Set(),
+    twice: null,                                         // the "send a play twice" button
+    late: null,                                          // the "send a play late" button
     lines: [],
     backlogEnd: null,
     caughtUp: 0,
@@ -454,14 +477,30 @@ function newGames(seed) {
 
 /* ---------- The three programs ---------- */
 
-function produce() {
-  const e = S.events[S.sent++];
+function send(e, note) {
   const p = partitionOf(e.gameId);
-  const record = { ...e, partition: p, offset: S.log[p].length };
+  const record = { ...e, partition: p, offset: S.log[p].length, note };
   S.log[p].push(record);
   S.plays.unshift(record);
-  S.latest[e.gameId] = e.sequence;
+  S.latest[e.gameId] = Math.max(S.latest[e.gameId] || 0, e.sequence);
   dirty = true;
+}
+
+function produce() {
+  const e = S.events[S.sent++];
+  const late = S.late;
+  if (late?.state === "armed" && e === late.event) {
+    late.state = "stuck";
+    dirty = true;
+    return;
+  }
+  send(e);
+  // The stuck play gets through once a few more plays from its game have gone past it.
+  if (late?.state === "stuck" && e.gameId === late.event.gameId &&
+      (e.type === "GAME_END" || e.sequence >= late.event.sequence + 3)) {
+    late.state = "arrived";
+    send(late.event, "late");
+  }
 }
 
 function runAlerts() {
@@ -469,14 +508,74 @@ function runAlerts() {
     while (S.alertOffsets[p] < S.log[p].length) {
       const r = S.log[p][S.alertOffsets[p]++];
       const text = alertFor(r);
-      if (text) { S.alerts.unshift({ text, gameId: r.gameId, sequence: r.sequence }); dirty = true; }
+      const key = `${r.gameId}#${r.sequence}`;
+      if (text && !S.alertSeen.has(key)) {   // a play that's sent twice should only alert once
+        S.alertSeen.add(key);
+        S.alerts.unshift({ text, gameId: r.gameId, sequence: r.sequence });
+        dirty = true;
+      }
     }
   }
+}
+
+/* ---------- The two "mess with the messages" buttons ---------- */
+
+function sendTwice() {
+  let sent = S.plays.filter(p => p.type !== "GAME_END" && (!selected || p.gameId === selected));
+  if (!sent.length) sent = S.plays.filter(p => p.type !== "GAME_END");
+  // Re-send a scoring play if there is one, because double points are the easiest thing to spot.
+  const play = sent.find(p => p.points) || sent.find(p => p.yards > 0) || sent[0];
+  if (!play) return;
+  S.twice = { play, state: "sent" };
+  const { partition, offset, note, ...event } = play;
+  send(event, "sent twice");
+}
+
+function finishTwice(r, g) {
+  const x = S.twice;
+  if (!x || x.state === "done" || x.play.gameId !== r.gameId || x.play.sequence !== r.sequence) return;
+  x.state = "done";
+  const t = g.teams[r.team] || NO_STATS;
+  const [now, extra, unit] = r.points ? [t.points, r.points, "points"]
+    : r.yards ? [t.yards, r.yards, "yards"] : [t.plays, 1, "plays"];
+  x.result = `${r.team} still have ${now} ${unit}. If it had been counted twice, they’d have ${now + extra}.`;
+}
+
+function sendLate() {
+  const unsent = S.events.slice(S.sent).filter(e => e.type !== "GAME_END");
+  const e = unsent.find(e => e.gameId === selected) || unsent[0];
+  if (!e) return;
+  // Make the play a touchdown, so you can see the points go missing and then come back.
+  if (e.type !== "TOUCHDOWN") {
+    const end = S.events.find(x => x.type === "GAME_END" && x.gameId === e.gameId);
+    end.officialScore[e.team] += 7 - e.points;
+    Object.assign(e, { type: "TOUCHDOWN", points: 7, yards: e.yards > 0 ? e.yards : 12 });
+  }
+  S.late = { event: e, state: "armed" };
+}
+
+function finishLate(r, g) {
+  const x = S.late;
+  if (!x || x.state === "done" || x.event.gameId !== r.gameId || x.event.sequence !== r.sequence) return;
+  x.state = "done";
+  const now = g.teams[r.team].points;
+  x.result = `${r.team} went from ${now - r.points} to ${now} points.`;
 }
 
 function lag() {
   const offsets = S.status === "down" || S.status === "restarting" ? S.disk.offsets : S.memory.offsets;
   return S.log.reduce((n, part, p) => n + part.length - offsets[p], 0);
+}
+
+function sayFinal(gameId, g) {
+  const [a, b] = gameId.split("-");
+  const pts = t => (g.teams[t] || NO_STATS).points;
+  if (g.waitingFor.length) {
+    say(`FINAL ${gameId}: still waiting for play #${g.waitingFor[0]} before the score can be verified`, "catch");
+    return;
+  }
+  const ok = matchesOfficial(g);
+  say(`FINAL ${gameId}: computed ${a} ${pts(a)} - ${b} ${pts(b)} | official ${a} ${g.official[a]} - ${b} ${g.official[b]} | events missed: 0 | ${ok ? "MATCH" : "MISMATCH"}`, ok ? "ok" : "err");
 }
 
 function pollStats() {
@@ -486,17 +585,22 @@ function pollStats() {
     let budget = catching ? 1 : Infinity;
     while (budget-- > 0 && S.memory.offsets[p] < S.log[p].length) {
       const r = S.log[p][S.memory.offsets[p]++];
-      const g = applyPlay(S.memory.games, r);
+      const arrivedLate = !!S.memory.games[r.gameId]?.waitingFor.includes(r.sequence);
+      const counted = applyPlay(S.memory.games, r);
+      const g = S.memory.games[r.gameId];
       did = true;
-      const late = catching && r.offset < S.backlogEnd[p];
-      if (late) S.caughtUp++;
-      if (r.type === "GAME_END") {
-        const [a, b] = r.gameId.split("-");
-        const pts = t => (g.teams[t] || NO_STATS).points;
-        const ok = matchesOfficial(g);
-        say(`FINAL ${r.gameId}: computed ${a} ${pts(a)} - ${b} ${pts(b)} | official ${a} ${r.officialScore[a]} - ${b} ${r.officialScore[b]} | events missed: ${g.missing} | ${ok ? "MATCH" : "MISMATCH"}`, ok ? "ok" : "err");
+      const missed = catching && r.offset < S.backlogEnd[p];
+      if (missed && counted) S.caughtUp++;
+      if (!counted) {
+        say(`Duplicate ignored: ${r.gameId} #${r.sequence}  ${r.type} ${r.team} was already counted`, "flag");
+        finishTwice(r, g);
+      } else if (r.type === "GAME_END") {
+        sayFinal(r.gameId, g);
       } else {
-        say(`${late ? "[catch-up]" : "[live]    "} P${p} @${r.offset}  ${r.gameId} #${r.sequence}  ${r.type} ${r.team} ${r.yards} yds`, late ? "catch" : "");
+        say(`${missed ? "[catch-up]" : "[live]    "} P${p} @${r.offset}  ${r.gameId} #${r.sequence}  ${r.type} ${r.team} ${r.yards} yds${arrivedLate ? "  ← arrived late, counted" : ""}`, arrivedLate ? "flag" : missed ? "catch" : "");
+        if (arrivedLate) finishLate(r, g);
+        // It came in after the final whistle, so the score has to be checked again.
+        if (g.official) sayFinal(r.gameId, g);
       }
     }
   }
@@ -574,12 +678,17 @@ const badgeFor = team => `<span class="team-badge team-${team}" aria-hidden="tru
 
 function gameStatus(gameId) {
   const g = S.published[gameId];
-  if (g?.official) return matchesOfficial(g) ? ["good", "Final · verified"] : ["bad", "Final · mismatch"];
+  const waitingFor = g?.waitingFor[0];
+  if (g?.official) {
+    if (waitingFor) return ["warn", `Final · waiting for play ${waitingFor}`];
+    return matchesOfficial(g) ? ["good", "Final · verified"] : ["bad", "Final · mismatch"];
+  }
   const stopped = S.status !== "up";
   if (behind(gameId) > (stopped ? 0 : 3)) {
     const n = behind(gameId);
     return ["warn", `Scoreboard ${n} ${n === 1 ? "play" : "plays"} behind`];
   }
+  if (waitingFor) return ["warn", `Waiting for play ${waitingFor}`];
   return S.latest[gameId] ? ["live", `Play ${S.latest[gameId]}`] : ["", "Kickoff"];
 }
 
@@ -663,7 +772,9 @@ function drawGame() {
   if (tab === "big") {
     setHTML($("game-feed"), alertList(alerts, a => `Play ${a.sequence}`));
   } else {
-    const plays = S.plays.filter(p => p.gameId === selected);
+    const seen = new Set();
+    const plays = S.plays.filter(p => p.gameId === selected && !seen.has(p.sequence) && seen.add(p.sequence))
+      .sort((a, b) => b.sequence - a.sequence);
     setHTML($("game-feed"), plays.length ? '<ul class="plays">' + plays.map(p => {
       const [style, tag] = PLAY_TAGS[p.type];
       return `<li><span class="sequence">${p.sequence}</span>${p.team ? badgeFor(p.team) : '<span class="team-badge"></span>'}
@@ -707,7 +818,7 @@ function drawServices() {
 function drawStatus() {
   const intro = $("intro");
   const finished = S.sent >= S.events.length;
-  const allFinal = GAME_IDS.every(id => S.published[id]?.official);
+  const allFinal = GAME_IDS.every(id => S.published[id]?.official && !S.published[id].waitingFor.length);
   const n = lag();
   let text, cls = "", head = "Try to break it";
 
@@ -756,8 +867,46 @@ function drawStatus() {
   setText(health, down ? "Stats down" : S.status !== "up" ? "Recovering" : paused ? "Paused" : allFinal ? "Final" : "Live");
 }
 
+function drawNotes() {
+  const down = S.status === "down" || S.status === "restarting";
+  const paused_ = down ? " The stats service is down right now, so restart it to see what happens." : "";
+  const notes = [];
+
+  const t = S.twice;
+  if (t) {
+    const p = t.play;
+    const what = p.type === "TOUCHDOWN" ? "touchdown" : p.type === "FIELD_GOAL" ? "field goal"
+      : p.type === "RUN" || p.type === "PASS" ? `${p.yards}-yard ${p.type.toLowerCase()}` : "last play";
+    notes.push(t.state === "done"
+      ? ["done", "Counted once", `The ${p.team} ${what} arrived twice. ${t.result}`]
+      : ["", "Sending it again", `The ${p.team} ${what} from play ${p.sequence} just went into Kafka a second time. Will it get counted twice?${paused_}`]);
+  }
+
+  const l = S.late;
+  if (l) {
+    const e = l.event, known = S.published[e.gameId];
+    if (l.state === "armed") {
+      notes.push(["", "Holding one back", `${e.team} are about to score, and the message is going to get stuck on its way in.${paused_}`]);
+    } else if (l.state === "done") {
+      notes.push(["done", "It still counted", `The ${e.team} touchdown on play ${e.sequence} showed up after the plays behind it, and it still counted. ${l.result}`]);
+    } else {
+      const noticed = known?.waitingFor.includes(e.sequence);
+      notes.push(["", "A touchdown is stuck", `${e.team} just scored on play ${e.sequence}, but the message hasn’t gotten through. ${noticed
+        ? `The stats service has play ${known.lastSequence} and not ${e.sequence}, so it knows one is missing.`
+        : "The plays behind it are going to get there first."}${paused_}`]);
+    }
+  }
+
+  const box = $("notes");
+  box.hidden = !notes.length;
+  setHTML(box, notes.map(([cls, head, text]) => `<div class="note ${cls}"><strong>${head}</strong>${text}</div>`).join(""));
+  $("twice").disabled = (t && t.state !== "done") || !S.plays.some(p => p.type !== "GAME_END");
+  $("late").disabled = (l && l.state !== "done") || !S.events.slice(S.sent).some(e => e.type !== "GAME_END");
+}
+
 function draw() {
   drawStatus();
+  drawNotes();
   if (selected) { drawGame(); return; }
   drawCards();
   drawServices();
@@ -766,7 +915,7 @@ function draw() {
   setHTML($("alerts"), alertList(S.alerts, a => a.gameId));
   setHTML($("feed"), S.plays.length
     ? '<table><thead><tr><th>Partition</th><th>Offset</th><th>Game</th><th>Play</th><th>Yards</th></tr></thead><tbody>' +
-      S.plays.map(p => `<tr><td>${p.partition}</td><td>${p.offset}</td><td>${p.gameId}</td><td>${p.type} ${p.team}</td><td>${p.yards}</td></tr>`).join("") +
+      S.plays.map(p => `<tr><td>${p.partition}</td><td>${p.offset}</td><td>${p.gameId}</td><td>${p.type} ${p.team}${p.note ? ` <span class="badge warn">${p.note}</span>` : ""}</td><td>${p.yards}</td></tr>`).join("") +
       "</tbody></table>"
     : '<p class="empty">Waiting for the first play.</p>');
 }
@@ -794,12 +943,17 @@ $("back").addEventListener("click", () => show(null));
   $("tab-big").setAttribute("aria-selected", String(name === "big"));
   dirty = true;
 }));
-$("crash").addEventListener("click", () => {
-  if (S.status === "up") crash();
-  else if (S.status === "down") restart();
+const action = fn => () => {
+  fn();
   if (paused) { paused = false; setText($("pause"), "Pause"); }
   dirty = true;
-});
+};
+$("crash").addEventListener("click", action(() => {
+  if (S.status === "up") crash();
+  else if (S.status === "down") restart();
+}));
+$("twice").addEventListener("click", action(sendTwice));
+$("late").addEventListener("click", action(sendLate));
 $("pause").addEventListener("click", () => {
   paused = !paused;
   setText($("pause"), paused ? "Resume" : "Pause");
