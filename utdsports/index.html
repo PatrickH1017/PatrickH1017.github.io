@@ -47,6 +47,14 @@
   .team-HAWKS { background: #c0472f; } .team-BEARS { background: #7a4f33; }
   .team-LIONS { background: #a97d0c; } .team-WOLVES { background: #52618a; }
   .team-SHARKS { background: #16788c; } .team-EAGLES { background: #2c7148; }
+  .team-FALCONS { background: #a71930; } .team-PATRIOTS { background: #1d3f7a; }
+
+  /* Choosing between the made-up games and the real one */
+  .modes { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+  .modes button { min-height: 38px; padding: 6px 16px; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 600; }
+  .modes button:hover { border-color: #8a8c94; }
+  .modes button[aria-pressed="true"] { background: var(--raise); border-color: #6a6c74; color: var(--text); }
+  .modes button span { margin-left: 6px; color: var(--warn); }
 
   .panel, .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; }
   .panel { min-width: 0; padding: 16px 20px; overflow-x: auto; }
@@ -101,6 +109,21 @@
   .points { font: 700 38px/1 'Barlow Condensed', 'Arial Narrow', sans-serif; font-variant-numeric: tabular-nums; }
   .points.trailing { color: var(--muted); }
   .card footer { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 6px; padding-top: 10px; border-top: 1px solid var(--line); }
+  .games.real { grid-template-columns: minmax(0, 1fr); }
+  .big-score { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 40px; }
+  .big-game .team-badge { width: 48px; height: 48px; font-size: 21px; }
+  .big-game .team-name strong { font-size: 20px; }
+  .big-game .points { font-size: 64px; }
+  .now { display: flex; align-items: baseline; gap: 12px; min-height: 24px; margin: 6px 0 4px; }
+  .now .clock { flex: none; color: var(--warn); font: 700 20px 'Barlow Condensed', 'Arial Narrow', sans-serif; font-variant-numeric: tabular-nums; }
+  .now .last { color: #c9cbd1; }
+  .card-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .btn.jump { color: var(--warn); border-color: rgba(242,184,75,.5); }
+  .btn.jump:hover { border-color: var(--warn); }
+  @media (max-width: 640px) {
+    .big-score { grid-template-columns: minmax(0, 1fr); }
+    .big-game .points { font-size: 48px; }
+  }
 
   /* One game */
   .hero { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 24px; margin-top: 12px; padding: 18px 28px; }
@@ -193,6 +216,11 @@
 </header>
 
 <main>
+  <div class="modes" role="group" aria-label="Which games to watch">
+    <button type="button" data-mode="made-up" aria-pressed="true">Three made-up games</button>
+    <button type="button" data-mode="real" aria-pressed="false">Super Bowl LI <span>the real 28–3 comeback</span></button>
+  </div>
+
   <section class="panel intro" id="intro">
     <div>
       <h2 id="headline">Try to break it</h2>
@@ -271,7 +299,8 @@
     <summary>How this works</summary>
     <div>
       <p>UTDSports is a real-time football stats app I built with Michael Hickey and Phillip Dhanpaul III. I built the Kafka streaming side and the crash recovery, Michael built the accounts and database, and Phillip worked on the frontend. The full version runs on Java 21, Apache Kafka with three brokers, PostgreSQL and React.</p>
-      <p>This page is a version that runs entirely in your browser, so you can try it without installing anything. The game simulator, the stats logic and the alert rules are ported from the Java code, and Kafka is simulated in JavaScript. The teams and games are made up.</p>
+      <p>This page is a version that runs entirely in your browser, so you can try it without installing anything. The game simulator, the stats logic and the alert rules are ported from the Java code, and Kafka is simulated in JavaScript.</p>
+      <p>The Hawks, Bears and friends are made up. Super Bowl LI is real: every run, pass and score from the game, without the punts, kickoffs and penalties. By the end, the stats service has added up the same score, yards and turnovers as the official box score. Play-by-play data is from <a href="https://github.com/nflverse/nflverse-data" target="_blank" rel="noopener">nflverse</a> (<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>).</p>
       <ol>
         <li><strong>A producer</strong> sends out one play at a time, tagged with its game.</li>
         <li><strong>Kafka</strong> stores the plays in order. Each game goes to a partition, and each play gets a numbered spot in it called an offset.</li>
@@ -294,7 +323,11 @@
 <script>
 "use strict";
 
-const GAME_IDS = ["HAWKS-BEARS", "LIONS-WOLVES", "SHARKS-EAGLES"];
+const MADE_UP_GAMES = ["HAWKS-BEARS", "LIONS-WOLVES", "SHARKS-EAGLES"];
+const SUPER_BOWL = "FALCONS-PATRIOTS";
+let GAME_IDS = MADE_UP_GAMES;
+let mode = "made-up";      // or "real"
+let recording = null;      // the Super Bowl's plays, loaded the first time they're needed
 const PLAYS_PER_GAME = 60;
 const PARTITIONS = 3;
 const SEND_EVERY_MS = 700;    // same pace as the Java producer's default
@@ -325,7 +358,7 @@ function javaRandom(seed) {
 
 function simulate(seed) {
   const random = javaRandom(seed);
-  const games = GAME_IDS.map(id => {
+  const games = MADE_UP_GAMES.map(id => {
     const teams = id.split("-");
     return { id, teams, score: { [teams[0]]: 0, [teams[1]]: 0 }, possession: 0 };
   });
@@ -366,6 +399,15 @@ function simulate(seed) {
   return events;
 }
 
+// The same events for a game that really happened, as in GameReplay.java.
+function realEvents() {
+  const events = recording.plays.map((play, i) =>
+    ({ ...play, gameId: recording.gameId, sequence: i + 1, officialScore: null }));
+  events.push({ gameId: recording.gameId, sequence: events.length + 1, type: "GAME_END", team: "", yards: 0, points: 0,
+                officialScore: { ...recording.officialScore } });
+  return events;
+}
+
 // Kafka's default partitioner hashes the message key with murmur2.
 function partitionOf(key) {
   const data = new TextEncoder().encode(key);
@@ -390,6 +432,7 @@ function partitionOf(key) {
 function alertFor(e) {
   switch (e.type) {
     case "TOUCHDOWN": return `TOUCHDOWN ${e.team} (${e.yards} yards)`;
+    case "RETURN_TOUCHDOWN": return `TOUCHDOWN ${e.team} (scored on defense)`;
     case "INTERCEPTION": return `INTERCEPTION thrown by ${e.team}`;
     case "FUMBLE": return `FUMBLE lost by ${e.team}`;
     case "RUN": case "PASS": return e.yards >= 20 ? `BIG ${e.type} ${e.team} +${e.yards} yards` : null;
@@ -400,6 +443,8 @@ function alertFor(e) {
 /* ---------- Stats logic, ported from GameStats.java and TeamStats.java ---------- */
 
 const NO_STATS = { points: 0, yards: 0, plays: 0, turnovers: 0 };
+// Kicks, conversions and returns don't count as one of the offense's plays.
+const OFFENSIVE_PLAYS = new Set(["RUN", "PASS", "INCOMPLETE", "TOUCHDOWN", "INTERCEPTION", "FUMBLE"]);
 
 // Adds one play to its game. Returns false if that play was already counted.
 function applyPlay(games, e) {
@@ -408,12 +453,14 @@ function applyPlay(games, e) {
   if (e.sequence <= g.lastSequence && !g.waitingFor.includes(e.sequence)) return false;
   g.waitingFor = g.waitingFor.filter(n => n !== e.sequence);
   for (let n = g.lastSequence + 1; n < e.sequence; n++) g.waitingFor.push(n);
+  if (e.description && e.sequence > g.lastSequence) { g.clock = e.clock; g.last = e.description; }
   g.lastSequence = Math.max(g.lastSequence, e.sequence);
   if (e.type === "GAME_END") {
     g.official = e.officialScore;
   } else {
     const t = g.teams[e.team] ||= { ...NO_STATS };
-    t.points += e.points; t.yards += e.yards; t.plays += 1;
+    t.points += e.points; t.yards += e.yards;
+    if (OFFENSIVE_PLAYS.has(e.type)) t.plays += 1;
     if (e.type === "INTERCEPTION" || e.type === "FUMBLE") t.turnovers += 1;
   }
   return true;
@@ -435,7 +482,7 @@ let dirty = true;
 
 function fresh(seed) {
   return {
-    events: simulate(seed),
+    events: mode === "real" ? realEvents() : simulate(seed),
     sent: 0,
     log: Array.from({ length: PARTITIONS }, () => []),   // the "topic"
     plays: [],                                           // newest first
@@ -497,7 +544,7 @@ function produce() {
   send(e);
   // The stuck play gets through once a few more plays from its game have gone past it.
   if (late?.state === "stuck" && e.gameId === late.event.gameId &&
-      (e.type === "GAME_END" || e.sequence >= late.event.sequence + 3)) {
+      (e.type === "GAME_END" || e.sequence >= late.event.sequence + (mode === "real" ? 6 : 3))) {
     late.state = "arrived";
     send(late.event, "late");
   }
@@ -511,7 +558,8 @@ function runAlerts() {
       const key = `${r.gameId}#${r.sequence}`;
       if (text && !S.alertSeen.has(key)) {   // a play that's sent twice should only alert once
         S.alertSeen.add(key);
-        S.alerts.unshift({ text, gameId: r.gameId, sequence: r.sequence });
+        S.alerts.unshift({ text, gameId: r.gameId, sequence: r.sequence,
+                           detail: r.description && `${r.clock} · ${r.description}` });
         dirty = true;
       }
     }
@@ -543,14 +591,20 @@ function finishTwice(r, g) {
 
 function sendLate() {
   const unsent = S.events.slice(S.sent).filter(e => e.type !== "GAME_END");
-  const e = unsent.find(e => e.gameId === selected) || unsent[0];
-  if (!e) return;
-  // Make the play a touchdown, so you can see the points go missing and then come back.
-  if (e.type !== "TOUCHDOWN") {
-    const end = S.events.find(x => x.type === "GAME_END" && x.gameId === e.gameId);
-    end.officialScore[e.team] += 7 - e.points;
-    Object.assign(e, { type: "TOUCHDOWN", points: 7, yards: e.yards > 0 ? e.yards : 12 });
+  let e;
+  if (mode === "real") {
+    // We can't invent a touchdown here. Hold back a score if one is coming up, or the next gain if not.
+    e = unsent.slice(0, 10).find(e => e.points) || unsent.find(e => e.yards > 0);
+  } else {
+    e = unsent.find(e => e.gameId === selected) || unsent[0];
+    // Make the play a touchdown, so you can see the points go missing and then come back.
+    if (e && e.type !== "TOUCHDOWN") {
+      const end = S.events.find(x => x.type === "GAME_END" && x.gameId === e.gameId);
+      end.officialScore[e.team] += 7 - e.points;
+      Object.assign(e, { type: "TOUCHDOWN", points: 7, yards: e.yards > 0 ? e.yards : 12 });
+    }
   }
+  if (!e) return;
   S.late = { event: e, state: "armed" };
 }
 
@@ -558,8 +612,48 @@ function finishLate(r, g) {
   const x = S.late;
   if (!x || x.state === "done" || x.event.gameId !== r.gameId || x.event.sequence !== r.sequence) return;
   x.state = "done";
-  const now = g.teams[r.team].points;
-  x.result = `${r.team} went from ${now - r.points} to ${now} points.`;
+  const t = g.teams[r.team];
+  const [now, added, unit] = r.points ? [t.points, r.points, "points"] : [t.yards, r.yards, "yards"];
+  x.result = `${r.team} went from ${now - added} to ${now} ${unit}.`;
+}
+
+/* ---------- The Super Bowl ---------- */
+
+const isTwentyEightThree = games =>
+  games[SUPER_BOWL]?.teams?.FALCONS?.points === 28 && games[SUPER_BOWL]?.teams?.PATRIOTS?.points === 3;
+
+// Plays the game forward instantly until the Falcons lead 28-3.
+function jumpToTwentyEightThree() {
+  if (mode !== "real" || S.status !== "up") return;
+  while (S.sent < S.events.length && !isTwentyEightThree(S.memory.games)) {
+    produce();
+    runAlerts();
+    pollStats();
+  }
+  S.sendTimer = 2500;   // a moment to take in the score
+}
+
+async function setMode(next) {
+  if (next === "real" && !recording) {
+    try {
+      const response = await fetch("super-bowl-51.json");
+      if (!response.ok) throw new Error(response.status);
+      recording = await response.json();
+    } catch (e) {
+      say("Couldn't load the Super Bowl plays. Try refreshing the page.", "err");
+      return;
+    }
+  }
+  mode = next;
+  GAME_IDS = mode === "real" ? [SUPER_BOWL] : MADE_UP_GAMES;
+  history.replaceState(null, "", mode === "real" ? "#super-bowl" : location.pathname + location.search);
+  document.querySelectorAll(".modes button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.mode === mode)));
+  paused = false;
+  setText($("pause"), "Pause");
+  setText($("reset"), mode === "real" ? "Start over" : "New games");
+  buildCards();
+  newGames(311);
+  show(null);
 }
 
 function lag() {
@@ -591,13 +685,14 @@ function pollStats() {
       did = true;
       const missed = catching && r.offset < S.backlogEnd[p];
       if (missed && counted) S.caughtUp++;
+      const what = r.description ? `${r.clock}  ${r.description}` : `${r.gameId} #${r.sequence}  ${r.type} ${r.team} ${r.yards} yds`;
       if (!counted) {
-        say(`Duplicate ignored: ${r.gameId} #${r.sequence}  ${r.type} ${r.team} was already counted`, "flag");
+        say(`Duplicate ignored: ${r.description || `${r.gameId} #${r.sequence}  ${r.type} ${r.team}`} was already counted`, "flag");
         finishTwice(r, g);
       } else if (r.type === "GAME_END") {
         sayFinal(r.gameId, g);
       } else {
-        say(`${missed ? "[catch-up]" : "[live]    "} P${p} @${r.offset}  ${r.gameId} #${r.sequence}  ${r.type} ${r.team} ${r.yards} yds${arrivedLate ? "  ← arrived late, counted" : ""}`, arrivedLate ? "flag" : missed ? "catch" : "");
+        say(`${missed ? "[catch-up]" : "[live]    "} P${p} @${r.offset}  ${what}${arrivedLate ? "  ← arrived late, counted" : ""}`, arrivedLate ? "flag" : missed ? "catch" : "");
         if (arrivedLate) finishLate(r, g);
         // It came in after the final whistle, so the score has to be checked again.
         if (g.official) sayFinal(r.gameId, g);
@@ -696,7 +791,8 @@ function setText(el, text) { if (el.textContent !== text) el.textContent = text;
 function setHTML(el, html) { if (el._html !== html) { el.innerHTML = html; el._html = html; } }
 
 const PLAY_TAGS = { RUN: ["", "RUN"], PASS: ["", "PASS"], INCOMPLETE: ["", "INCOMPLETE"], TOUCHDOWN: ["td", "TD"],
-  FIELD_GOAL: ["fg", "FIELD GOAL"], INTERCEPTION: ["turnover", "INT"], FUMBLE: ["turnover", "FUMBLE"], GAME_END: ["", "FINAL"] };
+  FIELD_GOAL: ["fg", "FIELD GOAL"], INTERCEPTION: ["turnover", "INT"], FUMBLE: ["turnover", "FUMBLE"], GAME_END: ["", "FINAL"],
+  RETURN_TOUCHDOWN: ["td", "TD"], EXTRA_POINT: ["fg", "EXTRA PT"], TWO_POINT: ["fg", "2 POINTS"] };
 const ALERT_TAGS = { TOUCHDOWN: ["td", "TD"], INTERCEPTION: ["turnover", "INT"], FUMBLE: ["turnover", "FUMBLE"], BIG: ["gain", "BIG GAIN"] };
 
 function gain(yards) {
@@ -706,6 +802,7 @@ function gain(yards) {
 }
 
 function describe(p) {
+  if (p.description) return p.description;
   switch (p.type) {
     case "RUN": return `Run for ${gain(p.yards)}`;
     case "PASS": return `Pass for ${gain(p.yards)}`;
@@ -722,20 +819,29 @@ function alertList(alerts, label) {
   if (!alerts.length) return '<p class="empty">No big plays yet.</p>';
   return '<ul class="plays">' + alerts.map(a => {
     const [style, tag] = ALERT_TAGS[a.text.split(" ")[0]];
-    return `<li><span class="tag ${style}">${tag}</span><div class="what"><strong>${a.text}</strong><small>${label(a)}</small></div></li>`;
+    return `<li><span class="tag ${style}">${tag}</span><div class="what"><strong>${a.text}</strong><small>${a.detail || label(a)}</small></div></li>`;
   }).join("") + "</ul>";
 }
 
-// The three cards are built once and updated in place, so a click is never lost to a redraw.
+// The cards are built once and updated in place, so a click is never lost to a redraw.
 function buildCards() {
-  $("games").innerHTML = GAME_IDS.map(id => `
-    <article class="card" data-game="${id}">
-      ${id.split("-").map(team => `
+  const teamRows = id => id.split("-").map(team => `
         <div class="team" data-team="${team}">
           ${badgeFor(team)}
           <div class="team-name"><strong>${team}</strong><small></small></div>
           <span class="points">0</span>
-        </div>`).join("")}
+        </div>`).join("");
+  $("games").classList.toggle("real", mode === "real");
+  $("games").innerHTML = mode === "real" ? `
+    <article class="card big-game" data-game="${SUPER_BOWL}">
+      <div class="big-score">${teamRows(SUPER_BOWL)}</div>
+      <div class="now"><span class="clock"></span><span class="last"></span></div>
+      <footer><span class="badge"></span>
+        <span class="card-actions"><button class="btn small jump" id="jump">Jump to 28–3</button><button class="btn small">Open game ›</button></span>
+      </footer>
+    </article>` : GAME_IDS.map(id => `
+    <article class="card" data-game="${id}">
+      ${teamRows(id)}
       <footer><span class="badge"></span><button class="btn small">Open game ›</button></footer>
     </article>`).join("");
 }
@@ -756,6 +862,12 @@ function drawCards() {
     badge.className = "badge " + cls;
     setText(badge, text);
     card.classList.toggle("stale", cls === "warn");
+    if (mode === "real") {
+      const g = S.published[id];
+      setText(card.querySelector(".clock"), g?.clock || "");
+      setText(card.querySelector(".last"), g?.last || "");
+      $("jump").hidden = S.status !== "up" || totals(id, "FALCONS").points >= 28;
+    }
   }
 }
 
@@ -777,9 +889,10 @@ function drawGame() {
       .sort((a, b) => b.sequence - a.sequence);
     setHTML($("game-feed"), plays.length ? '<ul class="plays">' + plays.map(p => {
       const [style, tag] = PLAY_TAGS[p.type];
+      const under = [p.clock, p.points && `+${p.points} ${p.points === 1 ? "point" : "points"}`].filter(Boolean).join(" · ");
       return `<li><span class="sequence">${p.sequence}</span>${p.team ? badgeFor(p.team) : '<span class="team-badge"></span>'}
         <span class="tag ${style}">${tag}</span>
-        <div class="what"><strong>${describe(p)}</strong>${p.points ? `<small>+${p.points} points</small>` : ""}</div>
+        <div class="what"><strong>${describe(p)}</strong>${under ? `<small>${under}</small>` : ""}</div>
         <span class="origin">partition ${p.partition} · offset ${p.offset}</span></li>`;
     }).join("") + "</ul>" : '<p class="empty">No plays yet.</p>');
   }
@@ -833,6 +946,11 @@ function drawStatus() {
   } else if (S.status === "catching") {
     cls = "catching"; head = "Catching up";
     text = "It's back, and it's reading the plays it missed, starting exactly where it left off.";
+  } else if (allFinal && mode === "real") {
+    cls = "ok"; head = "Patriots 34, Falcons 28";
+    text = S.everCrashed
+      ? "That’s the real final score. The stats service added it up one play at a time, crash and all."
+      : "That’s the real final score. The stats service added it up one play at a time. Start over and try crashing it at 28–3.";
   } else if (allFinal) {
     cls = "ok"; head = "Final";
     text = S.everCrashed
@@ -841,6 +959,12 @@ function drawStatus() {
   } else if (S.recovered) {
     cls = "ok"; head = "It recovered";
     text = `It processed the ${S.lastMissed} plays it missed, with none lost and none counted twice. You can crash it again if you want.`;
+  } else if (mode === "real" && isTwentyEightThree(S.published)) {
+    head = "It’s 28–3";
+    text = "The Falcons are up by 25 in the third quarter. This would be a terrible time for the stats service to crash.";
+  } else if (mode === "real") {
+    head = "Super Bowl LI";
+    text = "This is the real game, play by play. Nobody tells the stats service the score: it has to add it up from the plays coming through Kafka. Crash it and see if it still gets it right.";
   } else {
     text = "Three games are being played right now. Every play goes into Kafka, and a separate stats service turns those plays into the scores below. Crash it and see what happens.";
   }
@@ -875,23 +999,26 @@ function drawNotes() {
   const t = S.twice;
   if (t) {
     const p = t.play;
-    const what = p.type === "TOUCHDOWN" ? "touchdown" : p.type === "FIELD_GOAL" ? "field goal"
+    const kind = p.type === "TOUCHDOWN" ? "touchdown" : p.type === "FIELD_GOAL" ? "field goal"
       : p.type === "RUN" || p.type === "PASS" ? `${p.yards}-yard ${p.type.toLowerCase()}` : "last play";
+    const what = p.description ? `“${p.description}”` : `The ${p.team} ${kind}`;
     notes.push(t.state === "done"
-      ? ["done", "Counted once", `The ${p.team} ${what} arrived twice. ${t.result}`]
-      : ["", "Sending it again", `The ${p.team} ${what} from play ${p.sequence} just went into Kafka a second time. Will it get counted twice?${paused_}`]);
+      ? ["done", "Counted once", `${what} arrived twice. ${t.result}`]
+      : ["", "Sending it again", `${what} just went into Kafka a second time. Will it get counted twice?${paused_}`]);
   }
 
   const l = S.late;
   if (l) {
     const e = l.event, known = S.published[e.gameId];
+    const kind = e.type.includes("TOUCHDOWN") ? "touchdown" : e.type === "FIELD_GOAL" ? "field goal" : "play";
+    const what = e.description ? `“${e.description}”` : `The ${e.team} touchdown on play ${e.sequence}`;
     if (l.state === "armed") {
-      notes.push(["", "Holding one back", `${e.team} are about to score, and the message is going to get stuck on its way in.${paused_}`]);
+      notes.push(["", "Holding one back", `${e.points ? `${e.team} are about to score` : `${e.team} are about to move the ball`}, and the message is going to get stuck on its way in.${paused_}`]);
     } else if (l.state === "done") {
-      notes.push(["done", "It still counted", `The ${e.team} touchdown on play ${e.sequence} showed up after the plays behind it, and it still counted. ${l.result}`]);
+      notes.push(["done", "It still counted", `${what} showed up after the plays behind it, and it still counted. ${l.result}`]);
     } else {
       const noticed = known?.waitingFor.includes(e.sequence);
-      notes.push(["", "A touchdown is stuck", `${e.team} just scored on play ${e.sequence}, but the message hasn’t gotten through. ${noticed
+      notes.push(["", `A ${kind} is stuck`, `${e.description ? `${what} happened` : `${e.team} just scored on play ${e.sequence}`}, but the message hasn’t gotten through. ${noticed
         ? `The stats service has play ${known.lastSequence} and not ${e.sequence}, so it knows one is missing.`
         : "The plays behind it are going to get there first."}${paused_}`]);
     }
@@ -915,7 +1042,7 @@ function draw() {
   setHTML($("alerts"), alertList(S.alerts, a => a.gameId));
   setHTML($("feed"), S.plays.length
     ? '<table><thead><tr><th>Partition</th><th>Offset</th><th>Game</th><th>Play</th><th>Yards</th></tr></thead><tbody>' +
-      S.plays.map(p => `<tr><td>${p.partition}</td><td>${p.offset}</td><td>${p.gameId}</td><td>${p.type} ${p.team}${p.note ? ` <span class="badge warn">${p.note}</span>` : ""}</td><td>${p.yards}</td></tr>`).join("") +
+      S.plays.map(p => `<tr><td>${p.partition}</td><td>${p.offset}</td><td>${p.gameId}</td><td${p.description ? ' style="white-space: normal; min-width: 180px"' : ""}>${p.description || `${p.type} ${p.team}`}${p.note ? ` <span class="badge warn">${p.note}</span>` : ""}</td><td>${p.yards}</td></tr>`).join("") +
       "</tbody></table>"
     : '<p class="empty">Waiting for the first play.</p>');
 }
@@ -933,9 +1060,13 @@ function show(gameId) {
 }
 
 $("games").addEventListener("click", e => {
+  if (e.target.closest("#jump")) { action(jumpToTwentyEightThree)(); return; }
   const card = e.target.closest(".card");
   if (card) show(card.dataset.game);
 });
+document.querySelectorAll(".modes button").forEach(b => b.addEventListener("click", () => {
+  if (b.dataset.mode !== mode) setMode(b.dataset.mode);
+}));
 $("back").addEventListener("click", () => show(null));
 ["plays", "big"].forEach(name => $("tab-" + name).addEventListener("click", () => {
   tab = name;
@@ -973,6 +1104,7 @@ document.querySelectorAll(".speed button").forEach(b => b.addEventListener("clic
 
 buildCards();
 newGames(311);
+if (location.hash === "#super-bowl") setMode("real");
 let last = performance.now();
 setInterval(() => {
   const now = performance.now();
